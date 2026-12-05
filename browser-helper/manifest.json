@@ -1,0 +1,10 @@
+{
+  "manifest_version": 3,
+  "name": "AI Usage Tracker - browser helper",
+  "version": "1.0",
+  "description": "Reads your Claude usage with your existing claude.ai login and passes it to the AI Usage Tracker app on this computer only. By Daniel Tan.",
+  "homepage_url": "https://www.linkedin.com/in/workwithdaniel/",
+  "background": { "service_worker": "background.js" },
+  "permissions": ["alarms"],
+  "host_permissions": ["https://claude.ai/*", "http://127.0.0.1/*"]
+}

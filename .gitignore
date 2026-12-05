@@ -1,0 +1,12 @@
+/*
+!/.gitignore
+!/DESIGN.md
+!/Launch.cmd
+!/README.md
+!/tracker.py
+!/tray.py
+!/ui.py
+!/browser-helper/
+/browser-helper/*
+!/browser-helper/background.js
+!/browser-helper/manifest.json
