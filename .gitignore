@@ -10,3 +10,5 @@
 /browser-helper/*
 !/browser-helper/background.js
 !/browser-helper/manifest.json
+!/widget.png
+!/control-panel.png

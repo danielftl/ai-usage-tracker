@@ -9,6 +9,16 @@ It has two parts:
 
 Why two parts: your browser keeps your claude.ai login locked away from outside programs (to protect your accounts). Only extensions inside the browser may use it. See DESIGN.md.
 
+## Screenshots
+
+**Floating widget**
+
+![Floating widget](widget.png)
+
+**Control panel**
+
+![Control panel with account address redacted](control-panel.png)
+
 ## Install
 1. Install Python 3 from [python.org](https://www.python.org/downloads/windows/) (tick "Add Python to PATH").
 2. Open Command Prompt and run `python -m pip install pywin32`.
