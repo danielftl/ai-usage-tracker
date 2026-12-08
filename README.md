@@ -49,6 +49,11 @@ Open **Displays & appearance** in the control panel:
 4. Drag the widget anywhere, including to another monitor. Click X to close it; the app keeps running.
 5. The system tray uses real Windows notification-area icons: a short label (C5, CW, O5 or OW) and a separate coloured number for each selected measurement. Click either icon to open the control panel; right-click for show/hide widget, refresh or exit. Windows allocates and controls the icon positions, so the display never covers running-app buttons. If Windows hides or reorders an icon, click the up arrow near the clock and drag the icons into the visible tray and preferred order.
 
+## Usage history
+In **Usage details**, select an account and switch between **Today**, **7 days**, and **30 days**. Today charts recorded quota percentages through the day; the other views show the highest observed 5-hour and weekly quota percentages on each calendar day. Missing readings are blank, not zero; daily peaks are not actual token or daily consumption totals. Current usage and reset times remain above the history views.
+
+History starts with the first successful reading after this update. The tracker saves successful readings from its existing refresh cycle: displayed accounts, and all configured accounts while the control panel is open. Claude observations are deduplicated using the browser helper's observation timestamp. History is stored privately in a lightweight local SQLite file (usage-history.sqlite3 under %LOCALAPPDATA%/AI Usage Tracker), retaining the latest 30 calendar days. No extra background process, cloud database, or new dependency is required. The floating widget keeps the current percentages and offers Current, Today, 7 days and 30 days buttons. Today shows a small time-series chart; the longer views show daily peaks. The system tray retains the same compact icons; hover over either icon for current usage and peak quota percentages for today, 7 days and 30 days. A dash means no recorded data.
+
 ## Privacy
 1. The app never sees or stores your Claude password or login. The helper reads only usage figures.
 2. The helper talks to claude.ai and to the app at 127.0.0.1 (this computer). Nothing is sent anywhere else, and there is no telemetry.

@@ -11,6 +11,7 @@ from tkinter import ttk, colorchooser, simpledialog, messagebox
 import webbrowser
 import tracker as b
 from tray import startup_enabled,set_startup
+from history import History,HistoryView,draw_compact,dates_for
 
 PERIODS=("5h","Weekly")
 COLORS={"Claude":{"5h":"#F4A261","Weekly":"#F5D76E"},
@@ -61,6 +62,10 @@ class App:
             for key,values in {"demo-claude":(35,68),"demo-work":(20,55),"local-codex":(12,42)}.items():
                 self.data[key]={period:(n,None) for period,n in zip(PERIODS,values)}
                 self.status[key]="Demo"
+        self.history=None if demo else History(b.ROOT/'usage-history.sqlite3')
+        self.history_view=None
+        self.history_error=None
+        self.widget_days=0;self.widget_charts={}
         self.root.after(100,self.poll)
 
     def start(self):
@@ -101,6 +106,34 @@ class App:
         # Short labels when there is only one account for a provider.
         return p+(" "+a["name"] if len(self.cfg["accounts"][p])>1 else "")+" "+period
 
+    def widget_range(self,days):
+        self.widget_days=days
+        self.paint(rebuild=True)
+
+    def paint_widget_history(self):
+        if not self.widget_days:return
+        cache={}
+        for p,a,period,key,pref in self.rows("widget"):
+            canvas=self.widget_charts.get(key)
+            if canvas is None:continue
+            aid=a["id"]
+            if aid not in cache:
+                try:cache[aid]=self.history.read(aid,self.widget_days) if self.history else (dates_for(self.widget_days),[])
+                except Exception:cache[aid]=(dates_for(self.widget_days),[])
+            dates,rows=cache[aid]
+            draw_compact(canvas,self.widget_days,period,dates,rows,pref["color"],self.cfg["fg"],max(20,self.cfg["minutes"]*2+2)*60)
+
+    def tray_tip(self,p,a,period,n,reset,status,stale,peaks):
+        # Keep the prefix used by the native label icon, with room for all three peaks.
+        prefix=f"{p} / {a['name'][:24]} / {period}: "
+        current="Unavailable" if n is None else str(n)+"% used"
+        if stale:current+=" (stale)"
+        history=" | Peak today/7d/30d: "+"/".join("-" if v is None else str(v)+"%" for v in peaks)
+        tip=prefix+current+history
+        if reset:tip+=" | Reset "+b.reset_text(reset)
+        elif n is None:tip+=" | "+status
+        return tip[:127]
+
     def paint(self,rebuild=False):
         if self.cfg["show_widget"]:
             if not self.widget or rebuild:self.build_widget()
@@ -108,15 +141,17 @@ class App:
                 if key not in self.cells:continue
                 n,_,_,stale=self.value(a,period)
                 self.cells[key].configure(text=("-" if n is None else str(n)+"%")+("*" if stale and n is not None else ""))
+            self.paint_widget_history()
         elif self.widget:self.destroy_widget()
-        specs=[]
+        specs=[];peak_cache={}
         if self.cfg["show_taskbar"]:
             for p,a,period,key,pref in self.rows("taskbar"):
                 n,reset,status,stale=self.value(a,period)
-                tip=f"{p} / {a['name']} / {period}: "+("Unavailable" if n is None else str(n)+"% used")
-                if stale:tip+=" (stale)"
-                if reset:tip+=" | Reset "+b.reset_text(reset)
-                elif n is None:tip+=" | "+status
+                aid=a["id"]
+                if aid not in peak_cache:
+                    try:peak_cache[aid]=self.history.peaks(aid) if self.history else {}
+                    except Exception:peak_cache[aid]={}
+                tip=self.tray_tip(p,a,period,n,reset,status,stale,peak_cache[aid].get(period,(None,None,None)))
                 specs.append((key,"-" if n is None else str(n),pref["color"],self.cfg["bg"],self.cfg["tray_font"],tip))
         if self.tray:self.tray.update_icons(specs)
         if self.panel:
@@ -126,7 +161,7 @@ class App:
     def destroy_widget(self):
         if self.widget:
             self.cfg["position"]=[self.widget.winfo_x(),self.widget.winfo_y()]
-            self.widget.destroy();self.widget=None;self.cells={}
+            self.widget.destroy();self.widget=None;self.cells={};self.widget_charts={}
         self.widget_visible=False
 
     def hide_widget(self):
@@ -147,17 +182,30 @@ class App:
         w.configure(bg=bg)
         bar=tk.Frame(w,bg=bg,bd=1,relief="solid");bar.pack(fill="both",expand=True)
         targets=[bar]
-        self.cells={}
+        self.cells={};self.widget_charts={}
         for p,a,period,key,pref in self.rows("widget"):
             f=tk.Frame(bar,bg=bg,padx=10,pady=5);f.pack(side="left")
             t=tk.Label(f,text=self.caption(p,a,period),bg=bg,fg=pref["color"],font=("Segoe UI",max(8,size-7)));t.pack()
             v=tk.Label(f,text="-",bg=bg,fg=pref["color"],font=("Segoe UI",size,"bold"));v.pack()
             self.cells[key]=v;targets.extend([f,t,v])
+            if self.widget_days:
+                c=tk.Canvas(f,width=max(105,size*6),height=54,bg=bg,highlightthickness=0)
+                c.pack(pady=(2,0));self.widget_charts[key]=c;targets.append(c)
         if not self.cells:
             t=tk.Label(bar,text="No measurements selected",fg=fg,bg=bg,padx=12,pady=8);t.pack(side="left");targets.append(t)
         controls=tk.Frame(bar,bg=bg);controls.pack(side="left",fill="y",padx=4)
         for text,cmd in [("Settings",self.open_settings),("X",self.hide_widget)]:
             tk.Button(controls,text=text,command=cmd,bd=0,bg=bg,fg=fg,activebackground=bg,activeforeground=fg,cursor="hand2").pack(fill="x")
+        ranges=tk.Frame(w,bg=bg);ranges.pack()
+        for days,label in ((0,"Current"),(1,"Today"),(7,"7 days"),(30,"30 days")):
+            tk.Button(ranges,text=label,command=lambda d=days:self.widget_range(d),
+                bd=0,bg=bg,fg=fg,activebackground=bg,activeforeground=fg,
+                relief="flat",font=("Segoe UI",9,"bold" if self.widget_days==days else "normal"),
+                cursor="hand2",padx=5,pady=1).pack(side="left")
+        if self.widget_days>1:
+            tk.Label(w,text="Daily peak quota used",fg=fg,bg=bg,font=("Segoe UI",8)).pack()
+        elif self.widget_days==1:
+            tk.Label(w,text="Quota used today",fg=fg,bg=bg,font=("Segoe UI",8)).pack()
         self.author_link(w,bg,fg).pack(pady=(0,3))
         for target in targets:
             target.bind("<ButtonPress-1>",self.down)
@@ -188,7 +236,6 @@ class App:
         for display,flag in (("widget","show_widget"),("taskbar","show_taskbar")):
             if self.cfg[flag]:
                 ids.update(a["id"] for _,a,_,_,_ in self.rows(display))
-        # The details tab can also refresh all configured accounts on demand.
         if self.panel:ids.update(a["id"] for _,a in self.accounts())
         return [(p,dict(a)) for p,a in self.accounts() if a["id"] in ids]
 
@@ -201,7 +248,13 @@ class App:
         def run():
             for p,a in targets:
                 aid=a["id"]
-                try:self.events.put(("usage",aid,b.fetch_usage(p,a)))
+                try:
+                    values,observed=b.fetch_usage_sample(p,a)
+                    if self.history:
+                        try:self.history.record(aid,values,observed)
+                        except Exception as exc:
+                            self.events.put(("history_error",aid,type(exc).__name__))
+                    self.events.put(("usage",aid,values))
                 except b.OrgChoice as exc:self.events.put(("org",aid,exc.items))
                 except FileNotFoundError:self.events.put(("error",aid,"Sign in required"))
                 except RuntimeError as exc:self.events.put(("error",aid,"Error: "+str(exc)[:100]))
@@ -238,6 +291,7 @@ class App:
                     if kind=="usage":
                         self.data[aid]=value;self.status[aid]="Updated "+dt.datetime.now().strftime("%H:%M")
                         self.org_choices.pop(aid,None)
+                    elif kind=="history_error":self.history_error=value
                     elif kind=="error":self.status[aid]=value
                     elif kind=="org":
                         self.org_choices[aid]=value;self.status[aid]="Select organization"
@@ -316,7 +370,7 @@ class App:
         threading.Thread(target=run,daemon=True).start()
 
     def close_panel(self):
-        if self.panel:self.panel.destroy();self.panel=None
+        if self.panel:self.panel.destroy();self.panel=None;self.history_view=None
 
     def open_settings(self):
         if self.panel:
@@ -411,9 +465,7 @@ class App:
                 ttk.Checkbutton(grid,variable=v,command=lambda k=key,d=d,v=v:self.apply_selection(k,d,v)).grid(row=row,column=i)
             btn=tk.Button(grid,text="Change",bg=pref["color"],activebackground=pref["color"],width=7)
             btn.configure(command=lambda k=key,btn=btn:self.choose_color(k,btn));btn.grid(row=row,column=3,padx=5)
-        self.detail=tk.Text(details,wrap="word",font=("Segoe UI",10),state="disabled",height=12)
-        scrollbar=ttk.Scrollbar(details,command=self.detail.yview);self.detail.configure(yscrollcommand=scrollbar.set)
-        scrollbar.pack(side="right",fill="y");self.detail.pack(fill="both",expand=True)
+        self.history_view=HistoryView(details,self)
         footer=ttk.Frame(main);footer.pack(fill="x",pady=(8,0))
         ttk.Button(footer,text="Refresh now",command=self.refresh).pack(side="left")
         ttk.Button(footer,text="Exit app",command=self.exit_app).pack(side="right")
@@ -433,15 +485,7 @@ class App:
                 btn.configure(text="Choose organization" if aid in self.org_choices else ("Sign in again" if aid in self.data else "Sign in"))
 
     def update_details(self):
-        if not self.panel:return
-        self.detail.configure(state="normal");self.detail.delete("1.0","end")
-        for p,a in self.accounts():
-            aid=a["id"]
-            self.detail.insert("end",f"{p} / {a['name']} - {self.status.get(aid,'Not refreshed')}\n")
-            for k,(v,r) in self.data.get(aid,{}).items():
-                self.detail.insert("end",f"  {k}: {'-' if v is None else str(v)+'%'} | Reset: {b.reset_text(r)}\n")
-            self.detail.insert("end","\n")
-        self.detail.configure(state="disabled")
+        if self.panel and self.history_view:self.history_view.refresh()
 
     def exit_app(self):
         if self.login_active:

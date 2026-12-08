@@ -296,8 +296,8 @@ def start_bridge():
     threading.Thread(target=server.serve_forever,daemon=True).start()
     return server
 
-def bridge_usage(account):
-    d=bridge_data()
+def bridge_usage(account, snapshot=None):
+    d=bridge_data() if snapshot is None else snapshot
     if not d:raise RuntimeError("No data from browser helper yet (see README: install it)")
     age=time.time()-float(d.get("received",0))
     if age>BRIDGE_MAX_AGE:
@@ -320,6 +320,13 @@ def fetch_usage(provider, account):
     if account.get("kind") in ("cli","codex_managed"): return cli_usage(account)
     if provider=="Claude": return bridge_usage(account)
     raise RuntimeError("Unsupported account type")
+
+def fetch_usage_sample(provider,account):
+    if provider=="Claude" and account.get("kind") not in ("cli","codex_managed"):
+        snapshot=bridge_data()
+        if not snapshot:raise RuntimeError("No data from browser helper yet (see README: install it)")
+        return bridge_usage(account,snapshot),float(snapshot["received"])
+    return fetch_usage(provider,account),time.time()
 
 def filter_state(provider,state):
     host="claude.ai" if provider=="Claude" else "chatgpt.com"
