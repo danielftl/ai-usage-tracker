@@ -59,44 +59,6 @@ DIGITS = {
     "8":("111","101","111","101","111"), "9":("111","101","111","001","111"),
     "-":("000","000","111","000","000"),
 }
-# A hand-sized bitmap font avoids antialiasing blur at the native 16-pixel size.
-LETTERS={
-    "C":("110","100","100","100","110"),
-    "O":("010","101","101","101","010"),
-    "W":("10001","10001","10101","10101","01010"),
-}
-def compact_pixels(label,value,n,font):
-    glyphs={**DIGITS,**LETTERS}
-    glyphs["1"]=("1","1","1","1","1")
-    glyphs["0"]=("010","101","101","101","010")
-    chars=label+value
-    patterns=[glyphs.get(c,DIGITS["-"]) for c in chars]
-    widths=[len(p[0]) for p in patterns]
-    # A label/value separator takes priority over the internal letter spacing.
-    gaps=[1]*(len(patterns)-1)
-    order=[i for i in range(len(gaps)) if i!=len(label)-1]+[len(label)-1]
-    for i in order:
-        if sum(widths)+sum(gaps)<=16:break
-        if 0<=i<len(gaps):gaps[i]=0
-    total=sum(widths)+sum(gaps)
-    # Larger system icons use more pixels without changing the logical glyphs.
-    sx=max(1,n//16)
-    height=max(5,min(n-2,round(font*n/16*.75)))
-    left=max(0,(n-total*sx)//2);top=(n-height)//2
-    raw=bytearray(n*n*4)
-    for j,pat in enumerate(patterns):
-        for y in range(height):
-            row=pat[round(y*4/max(1,height-1))]
-            for x,ch in enumerate(row):
-                if ch=="1":
-                    for dx in range(sx):
-                        xx=left+x*sx+dx
-                        if 0<=xx<n:
-                            i=((top+y)*n+xx)*4
-                            raw[i:i+4]=bytes((255,255,255,0))
-        left+=(widths[j]+(gaps[j] if j<len(gaps) else 0))*sx
-    return bytes(raw)
-
 class BitmapHeader(C.Structure):
     _fields_=[("size",W.DWORD),("width",W.LONG),("height",W.LONG),
               ("planes",W.WORD),("bits",W.WORD),("compression",W.DWORD),
@@ -105,7 +67,7 @@ class BitmapHeader(C.Structure):
 class IconInfo(C.Structure):
     _fields_=[("isIcon",W.BOOL),("x",W.DWORD),("y",W.DWORD),("mask",W.HBITMAP),("color",W.HBITMAP)]
 def numeric_icon(text, color, bg, font, label=''):
-    # Native transparent icon: crisp horizontal glyphs for combined labels.
+    # Native anti-aliased Windows font on transparent taskbar background.
     text=str(text)
     if text not in ("-","C5","CW","O5","OW") and not text.isdigit():text="-"
     text=text[:3]
@@ -139,26 +101,26 @@ def numeric_icon(text, color, bg, font, label=''):
         oldbitmap=gdi.SelectObject(dc,bitmap)
         C.memset(bits,0,n*n*4)
         gdi.SetBkMode(dc,1);gdi.SetTextColor(dc,0xffffff)
-        if label:
-            raw=compact_pixels(label,text,n,font)
-        else:
-            height=max(6,min(n,round(font*n/16)))
+        def draw(value, top, bottom, height, weight):
             fh=None
             for h in range(height,3,-1):
-                fh=gdi.CreateFontW(-h,0,0,0,700,0,0,0,1,0,0,4,0,"Segoe UI")
+                fh=gdi.CreateFontW(-h,0,0,0,weight,0,0,0,1,0,0,4,0,"Segoe UI")
                 if not fh:raise OSError("Could not create tray font")
                 prev=gdi.SelectObject(dc,fh)
                 size=W.SIZE()
-                gdi.GetTextExtentPoint32W(dc,text,len(text),C.byref(size))
+                gdi.GetTextExtentPoint32W(dc,value,len(value),C.byref(size))
                 if size.cx<=n or h==4:break
                 gdi.SelectObject(dc,prev);gdi.DeleteObject(fh);fh=None
             try:
-                rect=W.RECT(0,0,n,n)
-                user.DrawTextW(dc,text,len(text),C.byref(rect),0x0001|0x0004|0x0020|0x0800)
-                gdi.GdiFlush()
-                raw=C.string_at(bits,n*n*4)
+                rect=W.RECT(0,top,n,bottom)
+                user.DrawTextW(dc,value,len(value),C.byref(rect),0x0001|0x0004|0x0020|0x0800)
             finally:
                 gdi.SelectObject(dc,prev);gdi.DeleteObject(fh)
+        split=max(5,round(n*.38)) if label else 0
+        if label:draw(label,0,split,max(5,split),400)
+        draw(text,split,n,max(6,min(n-split,round(font*n/16))),700)
+        gdi.GdiFlush()
+        raw=C.string_at(bits,n*n*4)
         pixels=bytearray(n*n*4)
         stride=((n+15)//16)*2
         maskdata=bytearray(stride*n)
@@ -261,11 +223,12 @@ class Tray:
         for spec in reversed(specs):
             parts=spec[5].split(" / ",2)
             prefix=("C" if parts[0]=="Claude" else "O")+("5" if parts[2].startswith("5h:") else "W")
-            # One native icon per measurement. Keep its previous value icon ID.
-            item=(spec[0]+":native-value",*spec[1:],prefix)
-            ident=(zlib.crc32(item[0].encode()) & 0x7fffffff) or 1
-            while ident in desired:ident=(ident+1)&0x7fffffff or 1
-            desired[ident]=item
+            # Separate icons reserve real notification-area space for both
+            # label and value, avoiding unreadably compressed five-character icons.
+            for item in ((spec[0]+":native-value",*spec[1:]),(spec[0]+":native-label",prefix,*spec[2:])):
+                ident=(zlib.crc32(item[0].encode()) & 0x7fffffff) or 1
+                while ident in desired:ident=(ident+1)&0x7fffffff or 1
+                desired[ident]=item
         if not desired:desired[0]=None
         for ident in list(self.icons):
             if ident not in desired:self.remove_icon(ident)
@@ -273,7 +236,7 @@ class Tray:
             old=self.icons.get(ident)
             if old and old[1]==spec:continue
             owned=spec is not None
-            icon=numeric_icon(spec[1],spec[2],spec[3],spec[4],spec[6]) if owned else win32gui.LoadIcon(0,win32con.IDI_APPLICATION)
+            icon=numeric_icon(spec[1],spec[2],spec[3],spec[4]) if owned else win32gui.LoadIcon(0,win32con.IDI_APPLICATION)
             tip=spec[5] if owned else TITLE
             nid=(self.hwnd,ident,win32gui.NIF_ICON|win32gui.NIF_MESSAGE|win32gui.NIF_TIP,CALLBACK,icon,tip[:127])
             try:
